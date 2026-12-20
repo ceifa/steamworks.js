@@ -19,6 +19,18 @@ if (platform === 'win32' && arch === 'x64') {
 }
 
 let runCallbacksInterval = undefined
+const overlayConfiguredWindows = new WeakSet()
+const overlayRepaintIntervals = new WeakMap()
+
+/**
+ * @typedef {object} ElectronSteamOverlayOptions
+ * @property {boolean} [disableEachFrameInvalidation]
+ * @property {boolean} [disableBackgroundThrottling]
+ * @property {number} [repaintFps]
+ * @property {boolean} [inProcessGpu]
+ * @property {boolean} [disableDirectComposition]
+ * @property {boolean} [disableWinOcclusion]
+ */
 
 /**
  * Initialize the steam client or throw an error if it fails
@@ -45,34 +57,154 @@ module.exports.restartAppIfNecessary = (appId) => nativeBinding.restartAppIfNece
 
 /**
  * Enable the steam overlay on electron
- * @param {boolean} [disableEachFrameInvalidation] - Should attach a single pixel to be rendered each frame
+ * @param {boolean | ElectronSteamOverlayOptions} [options] - Overlay integration options
 */
-module.exports.electronEnableSteamOverlay = (disableEachFrameInvalidation) => {
+module.exports.electronEnableSteamOverlay = (options) => {
     const electron = require('electron')
     if (!electron) {
         throw new Error('Electron module not found')
     }
 
-    electron.app.commandLine.appendSwitch('in-process-gpu')
-    electron.app.commandLine.appendSwitch('disable-direct-composition')
+    const normalizedOptions = normalizeOverlayOptions(options)
 
-    if (!disableEachFrameInvalidation) {
-        /** @param {electron.BrowserWindow} browserWindow */
-        const attachFrameInvalidator = (browserWindow) => {
-            browserWindow.steamworksRepaintInterval = setInterval(() => {
-                if (browserWindow.isDestroyed()) {
-                    clearInterval(browserWindow.steamworksRepaintInterval)
-                } else if (!browserWindow.webContents.isPainting()) {
-                    browserWindow.webContents.invalidate()
-                }
-            }, 1000 / 60)
+    if (normalizedOptions.inProcessGpu) {
+        electron.app.commandLine.appendSwitch('in-process-gpu')
+    }
+
+    if (normalizedOptions.disableDirectComposition && process.platform === 'win32') {
+        electron.app.commandLine.appendSwitch('disable-direct-composition')
+    }
+
+    if (normalizedOptions.disableWinOcclusion && process.platform === 'win32') {
+        appendCommaSeparatedSwitchValue(
+            electron.app.commandLine,
+            'disable-features',
+            'CalculateNativeWinOcclusion'
+        )
+    }
+
+    /** @param {import('electron').BrowserWindow} browserWindow */
+    const configureBrowserWindow = (browserWindow) => {
+        if (overlayConfiguredWindows.has(browserWindow)) {
+            return
         }
 
-        electron.BrowserWindow.getAllWindows().forEach(attachFrameInvalidator)
-        electron.app.on('browser-window-created', (_, bw) => attachFrameInvalidator(bw))
+        overlayConfiguredWindows.add(browserWindow)
+
+        if (normalizedOptions.disableBackgroundThrottling) {
+            browserWindow.webContents.setBackgroundThrottling(false)
+        }
+
+        if (!normalizedOptions.disableEachFrameInvalidation) {
+            attachFrameInvalidator(browserWindow, normalizedOptions.repaintFps)
+        }
     }
+
+    electron.BrowserWindow.getAllWindows().forEach(configureBrowserWindow)
+    electron.app.on('browser-window-created', (_, bw) => configureBrowserWindow(bw))
 }
 
 /** @type {typeof import('./client.d').callback.SteamCallback} */
 const SteamCallback = nativeBinding.callback.SteamCallback
 module.exports.SteamCallback = SteamCallback
+
+/**
+ * @param {boolean | ElectronSteamOverlayOptions | undefined} options
+ */
+function normalizeOverlayOptions(options) {
+    const defaults = {
+        disableEachFrameInvalidation: false,
+        disableBackgroundThrottling: true,
+        repaintFps: 60,
+        inProcessGpu: true,
+        disableDirectComposition: true,
+        disableWinOcclusion: true,
+    }
+
+    if (typeof options === 'boolean') {
+        return {
+            ...defaults,
+            disableEachFrameInvalidation: options,
+        }
+    }
+
+    if (!options) {
+        return defaults
+    }
+
+    const repaintFps = Number.isFinite(options.repaintFps)
+        ? Math.min(Math.max(Math.trunc(options.repaintFps), 1), 240)
+        : defaults.repaintFps
+
+    return {
+        ...defaults,
+        ...options,
+        repaintFps,
+    }
+}
+
+/**
+ * @param {import('electron').CommandLine} commandLine
+ * @param {string} switchName
+ * @param {string} value
+ */
+function appendCommaSeparatedSwitchValue(commandLine, switchName, value) {
+    const currentValue = commandLine.getSwitchValue(switchName)
+    const values = currentValue
+        ? currentValue.split(',').map(entry => entry.trim()).filter(Boolean)
+        : []
+
+    if (!values.includes(value)) {
+        values.push(value)
+    }
+
+    commandLine.appendSwitch(switchName, values.join(','))
+}
+
+/**
+ * @param {import('electron').BrowserWindow} browserWindow
+ * @param {number} repaintFps
+ */
+function attachFrameInvalidator(browserWindow, repaintFps) {
+    const repaintIntervalMs = 1000 / repaintFps
+
+    const stop = () => {
+        const interval = overlayRepaintIntervals.get(browserWindow)
+        if (interval) {
+            clearInterval(interval)
+            overlayRepaintIntervals.delete(browserWindow)
+        }
+    }
+
+    const invalidate = () => {
+        if (browserWindow.isDestroyed() || browserWindow.webContents.isDestroyed()) {
+            stop()
+            return
+        }
+
+        if (!browserWindow.isVisible() || browserWindow.isMinimized()) {
+            return
+        }
+
+        if (!browserWindow.webContents.isPainting()) {
+            browserWindow.webContents.invalidate()
+        }
+    }
+
+    const start = () => {
+        if (overlayRepaintIntervals.has(browserWindow) || browserWindow.isDestroyed()) {
+            return
+        }
+
+        overlayRepaintIntervals.set(browserWindow, setInterval(invalidate, repaintIntervalMs))
+        invalidate()
+    }
+
+    browserWindow.on('show', start)
+    browserWindow.on('restore', start)
+    browserWindow.on('hide', stop)
+    browserWindow.on('minimize', stop)
+    browserWindow.on('closed', stop)
+
+    start()
+}

@@ -56,6 +56,7 @@ const mainWindow = new BrowserWindow({
     // ...
     webPreferences: {
         // ...
+        backgroundThrottling: false,
         contextIsolation: false,
         nodeIntegration: true
     }
@@ -66,6 +67,15 @@ To make the steam overlay working, call the `electronEnableSteamOverlay` on the 
 
 ```js
 require('steamworks.js').electronEnableSteamOverlay()
+```
+
+If the overlay still feels unstable in your app, keep DevTools closed while testing and tune the helper instead of disabling it entirely:
+
+```js
+require('steamworks.js').electronEnableSteamOverlay({
+    repaintFps: 60,
+    disableBackgroundThrottling: true,
+})
 ```
 
 For the production build, copy the relevant distro files from `sdk/redistributable_bin/{YOUR_DISTRO}` into the root of your build. If you are using electron-forge, look for [#75](https://github.com/ceifa/steamworks.js/issues/75).

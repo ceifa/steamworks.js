@@ -7,5 +7,6 @@ const handle = client.callback.register(SteamCallback.PersonaStateChange, (value
 })
 
 setTimeout(() => {
+    console.log('Disconnecting callback')
     handle.disconnect()
 }, 3000);

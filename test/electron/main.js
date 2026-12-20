@@ -6,6 +6,7 @@ function createWindow() {
         width: 800,
         height: 600,
         webPreferences: {
+            backgroundThrottling: false,
             nodeIntegration: true,
             contextIsolation: false,
         }
@@ -18,7 +19,9 @@ function createWindow() {
         mainWindow.maximize()
     }
     
-    mainWindow.webContents.openDevTools()
+    if (process.env.OPEN_DEVTOOLS === '1') {
+        mainWindow.webContents.openDevTools()
+    }
     mainWindow.loadFile('index.html')
 }
 
@@ -34,4 +37,7 @@ app.on('window-all-closed', function () {
     if (process.platform !== 'darwin') app.quit()
 })
 
-steamworks.electronEnableSteamOverlay()
+steamworks.electronEnableSteamOverlay({
+    repaintFps: 60,
+    disableBackgroundThrottling: true,
+})
